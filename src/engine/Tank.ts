@@ -53,7 +53,7 @@ export class Tank {
     this.y = y;
     this.dir = dir;
     this.isPlayer = isPlayer;
-    this.shootDelay = isPlayer ? 10 : 30;
+    this.shootDelay = isPlayer ? 25 : 30; // 玩家约 0.4s 间隔
     this.level = level;
 
     if (isPlayer) {
@@ -73,12 +73,10 @@ export class Tank {
   get baseSpeed(): number {
     if (this.isClone) return 1.8; // 分身稍快
     if (!this.isPlayer) {
-      const base = 1.2;
-      // 冰封减速
-      if (this.slowTimer > 0) {
-        return base * this.slowFactor;
-      }
-      return base;
+      let base = 1.2;
+      if ((this as any).speedMult) base *= (this as any).speedMult;
+      if (this.slowTimer > 0) base *= this.slowFactor;
+      return Math.min(4.0, base); // 速度上限 4.0
     }
     const base = 2;
     if (!this.skills || this.skills.speed.level === 0) return base;
@@ -103,8 +101,10 @@ export class Tank {
 
     for (const t of tanks) {
       if (t === this || !t.alive) continue;
-      // 分身不与玩家碰撞
-      if (this.isClone && t.isPlayer) continue;
+      // 分身不与其他坦克碰撞（可穿透敌人自爆）
+      if (this.isClone) continue;
+      // 其他坦克不与分身碰撞
+      if ((t as any).isClone) continue;
       if (rectCollide({ x: newX, y: newY, w: this.w, h: this.h }, { x: t.x, y: t.y, w: t.w, h: t.h }))
         return false;
     }
@@ -127,8 +127,9 @@ export class Tank {
     const dx = [0, 1, 0, -1][this.dir];
     const dy = [-1, 0, 1, 0][this.dir];
 
-    const hasDoubleBarrel = this.isPlayer && this.level >= 2;
+    const hasDoubleBarrel = this.isPlayer && ((this as any).weaponLevels?.doubleShot > 0);
 
+    const wl = (this as any).weaponLevels;
     if (hasDoubleBarrel) {
       const perpX = [1, 0, -1, 0][this.dir];
       const perpY = [0, 1, 0, -1][this.dir];
@@ -139,7 +140,8 @@ export class Tank {
           this.dir,
           this.isPlayer ? 'player' : 'enemy',
           this.attack,
-          this.skills
+          this.skills,
+          wl
         );
         bullets.push(b);
       }
@@ -150,7 +152,8 @@ export class Tank {
         this.dir,
         this.isPlayer ? 'player' : 'enemy',
         this.attack,
-        this.skills
+        this.skills,
+        wl
       );
       bullets.push(b);
     }
@@ -221,6 +224,26 @@ export class Tank {
       highlight: theme.enemyHighlight,
     };
 
+    // 强化变色：黑 → 血红（3 次后）
+    const boosted = (this as any).boosted;
+    const bloodRed = (this as any)._bloodRed;
+    if (bloodRed && !this.isPlayer) {
+      colors.body = '#8b0000'; colors.turret = '#a00000';
+      colors.track = '#5a0000'; colors.highlight = '#cc3333';
+    } else if (boosted && !this.isPlayer) {
+      colors.body = '#1a1a1a'; colors.turret = '#111';
+      colors.track = '#0a0a0a'; colors.highlight = '#333';
+    }
+
+    // 血红行走残影（世界坐标，旋转之前）
+    if (bloodRed && !this.isPlayer) {
+      const tdx = [0,1,0,-1][this.dir], tdy = [-1,0,1,0][this.dir];
+      for (let i = 1; i <= 3; i++) {
+        ctx.fillStyle = `rgba(255,0,0,${0.15 + i * 0.05})`;
+        ctx.fillRect(this.cx - tdx * 8 * i - 8, this.cy - tdy * 8 * i - 8, 16, 16);
+      }
+    }
+
     const cx = this.cx;
     const cy = this.cy;
     const hw = this.w / 2;
@@ -230,9 +253,9 @@ export class Tank {
     ctx.translate(cx, cy);
     ctx.rotate(this.dir * (Math.PI / 2));
 
-    // 敌人红色微光
+    // 敌人微光
     if (!this.isPlayer) {
-      const glowAlpha = 0.08 + 0.04 * Math.sin(frameCount * 0.05);
+      const glowAlpha = bloodRed ? (0.25 + 0.1 * Math.sin(frameCount * 0.15)) : (boosted ? (0.15 + 0.05 * Math.sin(frameCount * 0.1)) : (0.08 + 0.04 * Math.sin(frameCount * 0.05)));
       const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, hw + 4);
       grad.addColorStop(0, `rgba(200,0,0,${glowAlpha})`);
       grad.addColorStop(1, 'rgba(200,0,0,0)');
@@ -296,7 +319,7 @@ export class Tank {
     ctx.fill();
 
     // 炮管
-    const doubleBarrel = this.isPlayer && this.level >= 2;
+    const doubleBarrel = this.isPlayer && ((this as any).weaponLevels?.doubleShot > 0);
     if (doubleBarrel) {
       ctx.fillStyle = colors.turret;
       ctx.fillRect(-4.5, -hh + 2, 3, hh - 4);

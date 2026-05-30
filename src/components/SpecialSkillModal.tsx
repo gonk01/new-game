@@ -65,8 +65,10 @@ function getEffectDesc(type: SpecialSkillType, _current: number, _next: number):
       return '定时隐身，期间敌人不会攻击你';
     case 'mine':
       return '沿路放置地雷，伤害绑定自身攻击力';
-    case 'homing':
-      return '自动发射追踪弹，自主锁定最近敌人';
+    case 'regen':
+      return '击杀敌人回复生命值';
+    case 'killReduce':
+      return '永久缩减升级所需杀敌数';
     case 'iceSlow':
       return '定时减速全场敌人，升级可选强化方向';
     default:

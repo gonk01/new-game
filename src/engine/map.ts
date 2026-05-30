@@ -1,106 +1,109 @@
 // ============================================================
-//  坦克大战 — 地图生成 (32×24)
+//  坦克大战 — 钢墙字母 + 30% 砖箱三地图
 // ============================================================
 
-import type { GameMap } from './types';
+import type { GameMap, ThemeId } from './types';
 import { CellType } from './types';
 import { COLS, ROWS } from './constants';
 
-export function createMap(): GameMap {
-  const m: GameMap = Array.from({ length: ROWS }, () =>
-    Array(COLS).fill(CellType.EMPTY)
-  );
+const STEEL = CellType.STEEL;
+const BRICK = CellType.BRICK;
 
-  // ====== 砖墙（可破坏） ======
-  // 在开放区域散布墙体，形成掩体结构
-  const brickPatterns: [number, number][][] = [
-    // 左上角区域 blocks (col 2-8, row 2-18)
-    [[2, 2], [2, 3]], [[2, 6], [2, 7]],
-    [[4, 4], [4, 5]], [[4, 8], [4, 9]],
-    [[6, 2], [6, 3]], [[6, 6], [6, 7]],
-    [[8, 4], [8, 5]], [[8, 8], [8, 9]],
-    [[10, 2], [10, 3]], [[10, 6], [10, 7]],
-    [[12, 4], [12, 5]],
-    [[14, 3], [14, 4]], [[14, 7], [14, 8]],
-    [[16, 2], [16, 3]],
-    [[18, 5], [18, 6]],
+/** 钢墙字母（5×5） */
+const LETTERS: Record<string, string[]> = {
+  X: ['#...#','.#.#.','..#..','.#.#.','#...#'],
+  H: ['#...#','#...#','#####','#...#','#...#'],
+  Y: ['#...#','.#.#.','..#..','..#..','..#..'],
+  W: ['#...#','#...#','#.#.#','#.#.#','.#.#.'],
+  G: ['.###.','#....','#.##.','#...#','.###.'],
+};
 
-    // 右上角区域 (col 22-29)
-    [[2, 23], [2, 24]], [[2, 27], [2, 28]],
-    [[4, 21], [4, 22]], [[4, 25], [4, 26]],
-    [[6, 23], [6, 24]], [[6, 27], [6, 28]],
-    [[8, 21], [8, 22]], [[8, 25], [8, 26]],
-    [[10, 23], [10, 24]], [[10, 27], [10, 28]],
-    [[12, 25], [12, 26]],
-    [[14, 22], [14, 23]], [[14, 26], [14, 27]],
-    [[16, 25], [16, 26]],
-    [[18, 23], [18, 24]],
+function drawLetter(m: GameMap, col: number, row: number, letter: string): void {
+  const p = LETTERS[letter]; if (!p) return;
+  for (let r = 0; r < p.length; r++)
+    for (let c = 0; c < p[r].length; c++)
+      if (p[r][c] === '#' && row+r >= 2 && row+r < ROWS-2 && col+c >= 2 && col+c < COLS-2)
+        m[row+r][col+c] = STEEL;
+}
 
-    // 中间区域 blocks (col 13-18)
-    [[5, 14], [5, 15]],
-    [[7, 13], [7, 14]], [[7, 16], [7, 17]],
-    [[9, 14], [9, 15]],
-    [[11, 13], [11, 14]], [[11, 16], [11, 17]],
-    [[13, 14], [13, 15]],
-    [[15, 13], [15, 14]], [[15, 16], [15, 17]],
+function clearPlayerSpawn(m: GameMap): void {
+  const cx = Math.floor(COLS/2), cy = Math.floor(ROWS/2);
+  for (let r = cy-2; r <= cy+2; r++)
+    for (let c = cx-3; c <= cx+3; c++)
+      if (r>=0 && r<ROWS && c>=0 && c<COLS) m[r][c] = CellType.EMPTY;
+}
 
-    // 下半区零散掩体
-    [[19, 5], [19, 6]], [[19, 10], [19, 11]], [[19, 19], [19, 20]], [[19, 24], [19, 25]],
-    [[20, 3], [20, 4]], [[20, 8], [20, 9]], [[20, 14], [20, 15]], [[20, 21], [20, 22]], [[20, 26], [20, 27]],
-  ];
+function clearEdges(m: GameMap): void {
+  for (let c=0; c<COLS; c++) { m[0][c]=0; m[1][c]=0; m[ROWS-2][c]=0; m[ROWS-1][c]=0; }
+  for (let r=0; r<ROWS; r++) { m[r][0]=0; m[r][1]=0; m[r][COLS-2]=0; m[r][COLS-1]=0; }
+}
 
-  for (const block of brickPatterns) {
-    for (const [r, c] of block) {
-      if (r >= 0 && r < ROWS && c >= 0 && c < COLS) {
-        m[r][c] = CellType.BRICK;
-      }
-    }
+/** 填充砖箱到指定数量（~30% ≈ 230 格） */
+function fillBricks(m: GameMap, positions: [number,number][]): void {
+  for (const [r, c] of positions)
+    if (r>=2 && r<ROWS-2 && c>=2 && c<COLS-2 && m[r][c]===0) m[r][c] = BRICK;
+}
+
+// ====== 地图 1 — X H Y ======
+function createHellMap(): GameMap {
+  const m: GameMap = Array.from({length: ROWS}, () => Array(COLS).fill(0));
+  drawLetter(m, 3, 3, 'X');    // 左上 X
+  drawLetter(m, 12, 10, 'H');  // 中左 H
+  drawLetter(m, 24, 3, 'Y');   // 右上 Y
+
+  // 砖箱 ~30%：散落掩体群
+  const bricks: [number,number][] = [];
+  for (let r = 3; r < 21; r += 2) for (let c = 4; c < 28; c += 3) {
+    if (r % 4 === 0) bricks.push([r,c], [r,c+1]);
+    else bricks.push([r,c]);
   }
-
-  // ====== 钢墙（不可破坏） ======
-  const steelPositions: [number, number][] = [
-    [3, 1], [3, 2], [3, 28], [3, 29],
-    [7, 6], [7, 7], [7, 23], [7, 24],
-    [11, 3], [11, 4], [11, 26], [11, 27],
-    [15, 8], [15, 9], [15, 21], [15, 22],
-    [18, 1], [18, 2], [18, 28], [18, 29],
-    [21, 6], [21, 7], [21, 23], [21, 24],
-    [22, 3], [22, 4], [22, 26], [22, 27],
-  ];
-  for (const [r, c] of steelPositions) {
-    if (r >= 0 && r < ROWS && c >= 0 && c < COLS) {
-      m[r][c] = CellType.STEEL;
-    }
-  }
-
-  // ====== 清空玩家出生区域 ======
-  for (let r = Math.max(0, ROWS - 4); r < ROWS; r++) {
-    for (let c = Math.max(0, Math.floor(COLS / 2) - 4); c < Math.min(COLS, Math.floor(COLS / 2) + 4); c++) {
-      m[r][c] = CellType.EMPTY;
-    }
-  }
-
-  // ====== 清空地图边缘（确保出生点可用） ======
-  // 上边缘 row 0-1
-  for (let c = 0; c < COLS; c++) {
-    m[0][c] = CellType.EMPTY;
-    m[1][c] = CellType.EMPTY;
-  }
-  // 下边缘 rows 22-23
-  for (let c = 0; c < COLS; c++) {
-    m[ROWS - 2][c] = CellType.EMPTY;
-    m[ROWS - 1][c] = CellType.EMPTY;
-  }
-  // 左边缘 col 0-1
-  for (let r = 0; r < ROWS; r++) {
-    m[r][0] = CellType.EMPTY;
-    m[r][1] = CellType.EMPTY;
-  }
-  // 右边缘 col 30-31
-  for (let r = 0; r < ROWS; r++) {
-    m[r][COLS - 2] = CellType.EMPTY;
-    m[r][COLS - 1] = CellType.EMPTY;
-  }
-
+  fillBricks(m, bricks);
+  clearPlayerSpawn(m); clearEdges(m);
   return m;
+}
+
+// ====== 地图 2 — W X W ======
+function createForestMap(): GameMap {
+  const m: GameMap = Array.from({length: ROWS}, () => Array(COLS).fill(0));
+  drawLetter(m, 3, 4, 'W');    // 左 W
+  drawLetter(m, 14, 15, 'X');  // 中下 X
+  drawLetter(m, 24, 4, 'W');   // 右 W
+
+  // 砖箱 ~30%：水平走廊
+  const bricks: [number,number][] = [];
+  for (let r = 3; r < 22; r++) for (let c = 3; c < 29; c += 4) {
+    if (c % 8 === 3) bricks.push([r,c], [r,c+1]);
+    else bricks.push([r,c]);
+  }
+  fillBricks(m, bricks);
+  clearPlayerSpawn(m); clearEdges(m);
+  return m;
+}
+
+// ====== 地图 3 — G G ======
+function createWW2Map(): GameMap {
+  const m: GameMap = Array.from({length: ROWS}, () => Array(COLS).fill(0));
+  drawLetter(m, 4, 4, 'G');    // 左上 G
+  drawLetter(m, 22, 4, 'G');   // 右上 G
+  drawLetter(m, 4, 17, 'G');   // 左下 G
+  drawLetter(m, 22, 17, 'G');  // 右下 G
+
+  // 砖箱 ~30%：散点矩阵
+  const bricks: [number,number][] = [];
+  for (let r = 3; r < 21; r += 3) for (let c = 3; c < 29; c += 3) {
+    bricks.push([r,c]);
+    if ((r+c) % 5 === 0) bricks.push([r+1,c], [r,c+1]);
+  }
+  fillBricks(m, bricks);
+  clearPlayerSpawn(m); clearEdges(m);
+  return m;
+}
+
+export function createMap(themeId?: ThemeId): GameMap {
+  switch (themeId) {
+    case 'hell':  return createHellMap();
+    case 'forest': return createForestMap();
+    case 'ww2':   return createWW2Map();
+    default:      return createForestMap();
+  }
 }

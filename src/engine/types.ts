@@ -152,9 +152,10 @@ export const SpecialSkillType = {
   CLONE: 'clone',
   TELEPORT: 'teleport',
   INVISIBILITY: 'invisibility',
-  MINE: 'mine',
-  HOMING: 'homing',
+  MINE: 'mine',         // 武器升级，内部使用
   ICE_SLOW: 'iceSlow',
+  REGEN: 'regen',
+  KILL_REDUCE: 'killReduce',
 } as const;
 export type SpecialSkillType = (typeof SpecialSkillType)[keyof typeof SpecialSkillType];
 
@@ -163,17 +164,19 @@ export const SPECIAL_SKILL_ICONS: Record<SpecialSkillType, string> = {
   [SpecialSkillType.TELEPORT]: '⚡',
   [SpecialSkillType.INVISIBILITY]: '👻',
   [SpecialSkillType.MINE]: '💣',
-  [SpecialSkillType.HOMING]: '🎯',
   [SpecialSkillType.ICE_SLOW]: '❄️',
+  [SpecialSkillType.REGEN]: '🩸',
+  [SpecialSkillType.KILL_REDUCE]: '💀',
 };
 
 export const SPECIAL_SKILL_NAMES: Record<SpecialSkillType, string> = {
-  [SpecialSkillType.CLONE]: '分身',
-  [SpecialSkillType.TELEPORT]: '瞬移避险',
-  [SpecialSkillType.INVISIBILITY]: '隐身',
-  [SpecialSkillType.MINE]: '地雷放置',
-  [SpecialSkillType.HOMING]: '追踪弹',
-  [SpecialSkillType.ICE_SLOW]: '冰封减速',
+  [SpecialSkillType.CLONE]: '影之分身',
+  [SpecialSkillType.TELEPORT]: '虚空折跃',
+  [SpecialSkillType.INVISIBILITY]: '幽幕遮断',
+  [SpecialSkillType.MINE]: '暗影陷阱',
+  [SpecialSkillType.ICE_SLOW]: '永冻领域',
+  [SpecialSkillType.REGEN]: '噬血之触',
+  [SpecialSkillType.KILL_REDUCE]: '死神契约',
 };
 
 export interface SpecialSkillState {
@@ -186,8 +189,9 @@ export interface PlayerSpecialSkills {
   teleport: SpecialSkillState;
   invisibility: SpecialSkillState;
   mine: SpecialSkillState;
-  homing: SpecialSkillState;
   iceSlow: SpecialSkillState;
+  regen: SpecialSkillState;
+  killReduce: SpecialSkillState;
 }
 
 export interface PlayerSkills {
@@ -226,6 +230,50 @@ export interface UpgradeChoice {
 }
 
 // ============================================================
+//  升级系统 — 三大分类
+// ============================================================
+
+export const UpgradeCategory = {
+  BASIC: 'basic',
+  WEAPON: 'weapon',
+  SPECIAL: 'special',
+} as const;
+export type UpgradeCategory = (typeof UpgradeCategory)[keyof typeof UpgradeCategory];
+
+export const CATEGORY_NAMES: Record<string, string> = {
+  basic: '基础属性',
+  weapon: '武器升级',
+  special: '特殊技能',
+};
+export const CATEGORY_ICONS: Record<string, string> = {
+  basic: '📊',
+  weapon: '🔫',
+  special: '✨',
+};
+
+/** 基础属性子类型 */
+export type BasicUpgradeKey = 'hp' | 'attack' | 'speed';
+/** 武器升级子类型 */
+export type WeaponUpgradeKey = 'pierce' | 'ricochet' | 'explosive' | 'mine' | 'doubleShot';
+
+/** 一个升级选项 */
+export interface UpgradeOption {
+  key: string;
+  name: string;
+  icon: string;
+  desc: string;
+  level?: number;
+  maxLevel?: number;
+}
+
+/** 三个分类池的子选项 */
+export interface FlipCardData {
+  basic: UpgradeOption[];
+  weapon: UpgradeOption[];
+  special: UpgradeOption[];
+}
+
+// ============================================================
 //  游戏状态（React 侧消费）
 // ============================================================
 
@@ -235,23 +283,23 @@ export interface GameState {
   maxHp: number;
   attack: number;
   level: number;
-  expProgress: number;     // 进度 0~1
-  expNeeded: number;        // 距下一级还需击杀数
+  expProgress: number;
+  expNeeded: number;
   kills: number;
-  timeSurvived: number;     // 秒
+  timeSurvived: number;
   gameOver: boolean;
   paused: boolean;
   upgrading: boolean;
-  showUpgradeChoice: boolean;
+  showFlipCards: boolean;
+  flipData: FlipCardData | null;
   themeId: ThemeId;
   difficulty: Difficulty;
   skills: PlayerSkills;
   specialSkills: PlayerSpecialSkills;
-  showSpecialSkillChoice: boolean;
-  specialSkillChoices: SpecialSkillType[];
-  pendingIceSlowChoice: boolean;
   hasLargeTankWarning: boolean;
   soundMuted: boolean;
+  weaponLevels: Record<string, number>; // 武器升级等级
+  specialPickCount: number;              // 特殊技能选取计数
 }
 
 export interface KeysPressed {

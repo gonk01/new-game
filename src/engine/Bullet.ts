@@ -3,15 +3,11 @@
 // ============================================================
 
 import { Direction } from './types';
-import type { PlayerSkills } from './types';
 import {
   BULLET_SIZE,
   BULLET_SPEED,
   GAME_W,
   GAME_H,
-  getRicochetCount,
-  getExplosiveRadius,
-  getPierceCount,
 } from './constants';
 
 export interface BulletSkillData {
@@ -47,11 +43,6 @@ export class Bullet {
   pierceMax = 0;
   pierceDamagePct = 50;
 
-  // 追踪弹
-  homingTarget: { x: number; y: number; alive: boolean } | null = null;
-  private homingFrameCount = 0;
-
-  // 尾迹
   private trail: { x: number; y: number }[] = [];
 
   constructor(
@@ -60,7 +51,8 @@ export class Bullet {
     dir: Direction,
     owner: 'player' | 'enemy',
     damage: number,
-    skills?: PlayerSkills | null
+    _skills?: any,
+    weaponLevels?: Record<string, number>
   ) {
     this.x = x - BULLET_SIZE / 2;
     this.y = y - BULLET_SIZE / 2;
@@ -68,57 +60,44 @@ export class Bullet {
     this.owner = owner;
     this.damage = damage;
 
-    // 应用玩家技能
-    if (owner === 'player' && skills) {
-      this.ricochetMax = getRicochetCount(skills.ricochet.level);
-      this.ricochetDamagePct = Math.min(90, 60 + (skills.ricochet.level - 1) * 5);
-      if (skills.ricochet.level === 0) {
-        this.ricochetMax = 0;
+    if (owner === 'player') {
+      // 武器升级：穿透
+      const pierceLv = weaponLevels?.pierce || 0;
+      if (pierceLv > 0) {
+        this.pierceMax = Math.ceil(pierceLv / 2);
+        this.pierceDamagePct = 60;
       }
-
-      this.explosiveRadius = getExplosiveRadius(skills.explosive.level);
-
-      this.pierceMax = getPierceCount(skills.pierce.level);
-      this.pierceDamagePct = skills.pierce.level > 0
-        ? Math.min(80, 50 + (skills.pierce.level - 1) * 5)
-        : 50;
+      // 武器升级：反弹
+      const ricLv = weaponLevels?.ricochet || 0;
+      if (ricLv > 0) {
+        this.ricochetMax = Math.ceil(ricLv / 2);
+        this.ricochetDamagePct = 70;
+      }
+      // 武器升级：爆炸
+      const expLv = weaponLevels?.explosive || 0;
+      if (expLv > 0) {
+        this.explosiveRadius = 24 + Math.floor(expLv / 2) * 8;
+      }
     }
   }
 
-  update(): void {
-    this.homingFrameCount++;
-
-    // 追踪弹：每 6 帧修正一次方向
-    if (this.homingTarget && this.homingTarget.alive && this.homingFrameCount % 6 === 0) {
-      const tx = this.homingTarget.x;
-      const ty = this.homingTarget.y;
-      const dx = tx - this.cx;
-      const dy = ty - this.cy;
-
-      // 选择差距更大的轴向调整
-      if (Math.abs(dx) > Math.abs(dy)) {
-        this.dir = dx > 0 ? Direction.RIGHT : Direction.LEFT;
-      } else {
-        this.dir = dy > 0 ? Direction.DOWN : Direction.UP;
-      }
-    }
-
+  update(_enemies?: any[]): void {
     const dx = [0, 1, 0, -1][this.dir];
     const dy = [-1, 0, 1, 0][this.dir];
 
-    // 尾迹
     this.trail.push({ x: this.cx, y: this.cy });
     if (this.trail.length > 4) this.trail.shift();
 
     this.x += dx * BULLET_SPEED;
     this.y += dy * BULLET_SPEED;
 
-    if (
-      this.x < 0 ||
-      this.x > GAME_W - this.w ||
-      this.y < 0 ||
-      this.y > GAME_H - this.h
-    ) {
+    if (this.x < 0 || this.x > GAME_W - this.w || this.y < 0 || this.y > GAME_H - this.h) {
+      if (this.ricochetMax > 0 && this.ricochetCount < this.ricochetMax) {
+        this.reflect();
+        this.x = Math.max(0, Math.min(GAME_W - this.w, this.x));
+        this.y = Math.max(0, Math.min(GAME_H - this.h, this.y));
+        return;
+      }
       this.alive = false;
     }
   }
@@ -146,25 +125,6 @@ export class Bullet {
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
-    // 追踪弹：紫色光晕 + 尾迹
-    if (this.homingTarget && this.homingTarget.alive) {
-      // 尾迹
-      for (let i = 0; i < this.trail.length; i++) {
-        const alpha = (i + 1) / (this.trail.length + 1) * 0.4;
-        ctx.fillStyle = `rgba(200,68,255,${alpha})`;
-        ctx.beginPath();
-        ctx.arc(this.trail[i].x, this.trail[i].y, 3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      ctx.shadowColor = '#cc44ff';
-      ctx.shadowBlur = 12;
-      ctx.fillStyle = '#cc44ff';
-      ctx.fillRect(this.x, this.y, this.w, this.h);
-      ctx.shadowBlur = 0;
-      return;
-    }
-
     // 弹射子弹
     if (this.ricochetCount > 0) {
       ctx.shadowColor = '#00ccff';

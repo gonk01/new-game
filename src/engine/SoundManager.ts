@@ -40,19 +40,20 @@ export class SoundManager {
 
   // ====== 音效方法 ======
 
-  /** 射击 — 短促高频方波 */
+  /** 射击 — 短促中频 */
   playShoot(): void {
     const ctx = this.getCtx();
     const osc = ctx.createOscillator();
-    const g = this.gain(ctx, 0.3);
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(800, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(400, ctx.currentTime + 0.06);
+    const g = this.gain(ctx, 0.15);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(500, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(250, ctx.currentTime + 0.05);
     osc.connect(g);
     g.connect(ctx.destination);
     osc.start();
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
-    osc.stop(ctx.currentTime + 0.08);
+    g.gain.setValueAtTime(0.15 * this.volume, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.06);
+    osc.stop(ctx.currentTime + 0.06);
   }
 
   /** 爆炸 — 白噪声衰减 + 低频轰隆 */
@@ -90,19 +91,20 @@ export class SoundManager {
     osc.stop(ctx.currentTime + len);
   }
 
-  /** 敌人死亡 — 降调方波 */
+  /** 敌人死亡 — 柔和降调 */
   playEnemyDeath(): void {
     const ctx = this.getCtx();
     const osc = ctx.createOscillator();
-    const g = this.gain(ctx, 0.35);
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(400, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(80, ctx.currentTime + 0.1);
+    const g = this.gain(ctx, 0.18);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(300, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(60, ctx.currentTime + 0.15);
     osc.connect(g);
     g.connect(ctx.destination);
     osc.start();
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
-    osc.stop(ctx.currentTime + 0.12);
+    g.gain.setValueAtTime(0.18 * this.volume, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+    osc.stop(ctx.currentTime + 0.18);
   }
 
   /** 玩家受伤 — 刺耳噪声 */

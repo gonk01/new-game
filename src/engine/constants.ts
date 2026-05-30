@@ -20,7 +20,7 @@ export const PLAYER_SPEED = 2;
 export const ENEMY_SPEED = 1.2;
 
 export const PLAYER_SPAWN_COL = Math.floor(COLS / 2); // 16
-export const PLAYER_SPAWN_ROW = ROWS - 3;              // 21
+export const PLAYER_SPAWN_ROW = Math.floor(ROWS / 2); // 12 (正中)
 
 // ====== 玩家初始属性（平衡后：HP 3→5, ATK 1→2） ======
 export const PLAYER_INITIAL_HP = 5;
@@ -157,8 +157,8 @@ export function getExpProgress(score: number, level: number): number {
 
 // ====== 大型坦克常量 ======
 export const LARGE_TANK_SIZE = 56;
-export const LARGE_TANK_SPEED = 0.8;
-export const LARGE_TANK_PURSUIT_SPEED = 1.2;
+export const LARGE_TANK_SPEED = 1.4;
+export const LARGE_TANK_PURSUIT_SPEED = 2.2;
 export const LARGE_TANK_SHOOT_INTERVAL = 90;   // 帧
 export const LARGE_TANK_BULLET_SPEED = 3;
 export const LARGE_TANK_MIN_RANGE = 150;
@@ -316,8 +316,9 @@ export function createDefaultSpecialSkills(): PlayerSpecialSkills {
     teleport: { type: SpecialSkillType.TELEPORT, level: 0 },
     invisibility: { type: SpecialSkillType.INVISIBILITY, level: 0 },
     mine: { type: SpecialSkillType.MINE, level: 0 },
-    homing: { type: SpecialSkillType.HOMING, level: 0 },
     iceSlow: { type: SpecialSkillType.ICE_SLOW, level: 0 },
+    regen: { type: SpecialSkillType.REGEN, level: 0 },
+    killReduce: { type: SpecialSkillType.KILL_REDUCE, level: 0 },
   };
 }
 
@@ -394,4 +395,72 @@ export function getEnemyDamage(kills: number, difficulty?: DifficultyType): numb
 
 export function getEnemyAttack(): number {
   return 1;
+}
+
+// ====== 升级池配置 ======
+
+export interface PoolSkillConfig {
+  key: string;
+  name: string;
+  icon: string;
+  desc: string;
+  maxLevel?: number;
+}
+
+export const BASIC_POOL: PoolSkillConfig[] = [
+  { key: 'hp', name: '不灭之躯', icon: '❤️', desc: '生命上限扩张' },
+  { key: 'attack', name: '湮灭之力', icon: '⚔️', desc: '攻击力增幅' },
+  { key: 'speed', name: '虚空步伐', icon: '🚀', desc: '移动速度提升' },
+];
+
+export const WEAPON_POOL: PoolSkillConfig[] = [
+  { key: 'pierce', name: '弑神之矛', icon: '🔱', desc: '子弹贯穿敌人', maxLevel: 5 },
+  { key: 'ricochet', name: '深渊回响', icon: '🔄', desc: '子弹无限反弹', maxLevel: 5 },
+  { key: 'explosive', name: '终焉爆破', icon: '💥', desc: '命中触发湮灭', maxLevel: 5 },
+  { key: 'mine', name: '暗影陷阱', icon: '💣', desc: '路径自动布设' },
+  { key: 'doubleShot', name: '双重奏鸣', icon: '🔫', desc: '一次射出双弹', maxLevel: 1 },
+];
+
+export const SPECIAL_POOL: PoolSkillConfig[] = [
+  { key: 'clone', name: '影之分身', icon: '👥', desc: '定时召唤暗影' },
+  { key: 'teleport', name: '虚空折跃', icon: '⚡', desc: '充能自动闪烁' },
+  { key: 'invisibility', name: '幽幕遮断', icon: '👻', desc: '定时遁入暗影' },
+  { key: 'iceSlow', name: '永冻领域', icon: '❄️', desc: '定时冻结全场' },
+  { key: 'regen', name: '噬血之触', icon: '🩸', desc: '击杀回复生命' },
+  { key: 'killReduce', name: '死神契约', icon: '💀', desc: '永久缩减升级所需杀敌数' },
+];
+
+/** 加权抽 N 个选项（优先未选过的） */
+export function pickWeightedOptions(
+  pool: PoolSkillConfig[],
+  count: number,
+  selectedKeys: string[],
+  levels: Record<string, number>
+): { key: string; name: string; icon: string; desc: string; level: number; maxLevel?: number }[] {
+  const available = pool.filter(s => {
+    if (s.maxLevel && (levels[s.key] || 0) >= s.maxLevel) return false;
+    return true;
+  });
+
+  const result: typeof available = [];
+  const remaining = [...available];
+
+  for (let i = 0; i < count && remaining.length > 0; i++) {
+    // 权重：已选过 ×0.25，未选过 ×2
+    const weights = remaining.map(s => selectedKeys.includes(s.key) ? 0.25 : 2);
+    const totalW = weights.reduce((a, b) => a + b, 0);
+    let r = Math.random() * totalW;
+    let picked = remaining[0];
+    for (let j = 0; j < remaining.length; j++) {
+      r -= weights[j];
+      if (r <= 0) { picked = remaining[j]; break; }
+    }
+    result.push(picked);
+    remaining.splice(remaining.indexOf(picked), 1);
+  }
+
+  return result.map(s => ({
+    key: s.key, name: s.name, icon: s.icon, desc: s.desc,
+    level: levels[s.key] || 0, maxLevel: s.maxLevel,
+  }));
 }

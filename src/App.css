@@ -32,6 +32,15 @@ body {
   text-shadow: 0 0 10px rgba(255, 215, 0, 0.3);
 }
 
+/* 标题光效动画 */
+@keyframes titlePulse {
+  0%, 100% { text-shadow: 0 0 30px rgba(255,215,0,0.8), 0 0 60px rgba(255,100,0,0.6), 0 0 90px rgba(255,0,0,0.4); }
+  50% { text-shadow: 0 0 50px rgba(255,215,0,1), 0 0 90px rgba(255,100,0,0.9), 0 0 130px rgba(255,0,0,0.6); }
+}
+.title-glow {
+  animation: titlePulse 2s ease-in-out infinite;
+}
+
 /* 按键样式 */
 kbd {
   background: #2a2a3e;

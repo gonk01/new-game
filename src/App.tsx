@@ -2,7 +2,7 @@
 //  坦克大战 — App 入口
 // ============================================================
 
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import type { ThemeConfig } from './engine/types';
 import { Difficulty } from './engine/types';
 import type { Difficulty as DifficultyType } from './engine/types';
@@ -17,9 +17,8 @@ function App() {
   const [selectedTheme, setSelectedTheme] = useState<ThemeConfig | null>(null);
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyType>(Difficulty.NORMAL);
 
-  const handleSelect = (theme: ThemeConfig, difficulty: DifficultyType) => {
+  const handleSelectTheme = (theme: ThemeConfig) => {
     setSelectedTheme(theme);
-    setSelectedDifficulty(difficulty);
     setScreen('game');
   };
 
@@ -28,13 +27,12 @@ function App() {
     setSelectedTheme(null);
   };
 
+  const handleChangeDifficulty = useCallback((difficulty: DifficultyType) => {
+    setSelectedDifficulty(difficulty);
+  }, []);
+
   if (screen === 'menu' || !selectedTheme) {
-    return (
-      <MapSelectScreen
-        onSelect={handleSelect}
-        defaultDifficulty={selectedDifficulty}
-      />
-    );
+    return <MapSelectScreen onSelect={handleSelectTheme} />;
   }
 
   return (
@@ -43,6 +41,7 @@ function App() {
         theme={selectedTheme}
         difficulty={selectedDifficulty}
         onBackToMenu={handleBackToMenu}
+        onChangeDifficulty={handleChangeDifficulty}
       />
     </div>
   );

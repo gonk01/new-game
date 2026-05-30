@@ -2,10 +2,9 @@
 //  坦克大战 — 特殊技能管理器
 // ============================================================
 
-import { Direction, SpecialSkillType } from './types';
+import { SpecialSkillType } from './types';
 import type { SpecialSkillType as SpecialSkillTypeType } from './types';
 import { Tank } from './Tank';
-import { Bullet } from './Bullet';
 import { SoundManager } from './SoundManager';
 import { collidesWithMap } from './collision';
 import type { GameMap } from './types';
@@ -29,7 +28,6 @@ interface MineData {
 export class SpecialSkillManager {
   private player: Tank;
   private tanks: Tank[];
-  private bullets: Bullet[];
   private map: GameMap;
   private sound: SoundManager;
 
@@ -38,9 +36,13 @@ export class SpecialSkillManager {
   // 分身
   private cloneCooldown = 0;
   private cloneSelectionCount = 0;
+  private cloneCooldownBoosts = 0;  // 选择"缩减冷却"的次数
+  private cloneLifetimes: Map<Tank, number> = new Map(); // 分身 → 剩余帧数
 
-  // 瞬移
-  private teleportCooldown = 0;
+  // 瞬移 — 充能系统：每 10 秒 1 次，可堆叠，上限 6
+  private teleportCharges = 0;
+  private teleportChargeTimer = 0;
+  private teleportMaxCharges = 6;
   private teleportSelectionCount = 0;
 
   // 隐身
@@ -53,10 +55,6 @@ export class SpecialSkillManager {
   private mineCooldown = 0;
   private mineSelectionCount = 0;
 
-  // 追踪弹
-  private homingCooldown = 0;
-  private homingSelectionCount = 0;
-
   // 冰封
   private iceSlowCooldown = 0;
   private iceSlowSelectionCount = 0;
@@ -65,26 +63,25 @@ export class SpecialSkillManager {
   constructor(
     player: Tank,
     tanks: Tank[],
-    bullets: Bullet[],
+    _bullets: any,
     map: GameMap,
     sound: SoundManager
   ) {
     this.player = player;
     this.tanks = tanks;
-    this.bullets = bullets;
     this.map = map;
     this.sound = sound;
     this.resetCooldowns();
   }
 
   private resetCooldowns(): void {
-    this.cloneCooldown = 60; // 初始 1 秒后首次触发
-    this.teleportCooldown = 30;
+    this.cloneCooldown = 60;
+    this.teleportCharges = 0;
+    this.teleportChargeTimer = 0;
     this.invisTriggerCooldown = 120;
     this.invisDurationTimer = 0;
     this.isInvisible = false;
     this.mineCooldown = 90;
-    this.homingCooldown = 60;
     this.iceSlowCooldown = 120;
   }
 
@@ -137,16 +134,6 @@ export class SpecialSkillManager {
       }
     }
 
-    // === 追踪弹 ===
-    if (this.homingSelectionCount > 0) {
-      this.homingCooldown--;
-      if (this.homingCooldown <= 0) {
-        this.fireHomingMissiles();
-        const cd = getSpecialSkillCooldownFrames(this.homingSelectionCount, 10);
-        this.homingCooldown = cd;
-      }
-    }
-
     // === 冰封 ===
     if (this.iceSlowSelectionCount > 0) {
       this.iceSlowCooldown--;
@@ -157,27 +144,50 @@ export class SpecialSkillManager {
       }
     }
 
+    // === 瞬移充能 ===
+    if (this.teleportSelectionCount > 0) {
+      this.teleportChargeTimer--;
+      if (this.teleportChargeTimer <= 0) {
+        if (this.teleportCharges < this.teleportMaxCharges) {
+          this.teleportCharges++;
+        }
+        this.teleportChargeTimer = 10 * 60; // 每 10 秒充能 1 次
+      }
+    }
+
     // 更新地雷脉冲
     for (const m of this.mines) {
       if (m.alive) m.pulseTimer++;
     }
 
-    // 清理过期地雷（存活超过 20 秒）
-    this.mines = this.mines.filter(m => m.alive && m.pulseTimer < 1200);
+    // 分身过期处理
+    for (const [clone, remaining] of this.cloneLifetimes) {
+      if (clone.alive) {
+        const newRemaining = remaining - 1;
+        if (newRemaining <= 0) {
+          clone.alive = false;
+        }
+        this.cloneLifetimes.set(clone, newRemaining);
+      }
+    }
+    // 清理已死亡分身的记录
+    for (const [clone] of this.cloneLifetimes) {
+      if (!clone.alive) this.cloneLifetimes.delete(clone);
+    }
   }
 
   /** 玩家受伤时调用（瞬移检查），返回是否触发瞬移 */
   onPlayerDamage(): boolean {
     if (this.teleportSelectionCount === 0) return false;
-    if (this.teleportCooldown > 0) return false;
+    if (this.teleportCharges <= 0) return false;
 
     const safePos = this.findSafePosition();
     if (!safePos) return false;
 
     this.player.x = safePos.x;
     this.player.y = safePos.y;
+    this.teleportCharges--;
     this.sound.playTeleport();
-    this.teleportCooldown = getSpecialSkillCooldownFrames(this.teleportSelectionCount, 12);
     return true;
   }
 
@@ -193,16 +203,14 @@ export class SpecialSkillManager {
         break;
       case SpecialSkillType.TELEPORT:
         this.teleportSelectionCount++;
-        this.teleportCooldown = 0; // 首次立即可用
+        this.teleportCharges++; // 首次立即获得 1 次
+        this.teleportChargeTimer = 10 * 60;
         break;
       case SpecialSkillType.INVISIBILITY:
         this.invisSelectionCount++;
         break;
       case SpecialSkillType.MINE:
         this.mineSelectionCount++;
-        break;
-      case SpecialSkillType.HOMING:
-        this.homingSelectionCount++;
         break;
       case SpecialSkillType.ICE_SLOW:
         this.iceSlowSelectionCount++;
@@ -220,10 +228,30 @@ export class SpecialSkillManager {
     this.iceSlowBoostCount++;
   }
 
+  /** 分身冷却方向强化 */
+  onCloneCooldownBoost(): void {
+    this.cloneSelectionCount++;
+    this.cloneCooldownBoosts++;
+  }
+
+  /** 分身数量方向强化 */
+  private cloneCountExtra = 0;
+  onCloneCountBoost(): void {
+    this.cloneCountExtra++;
+  }
+
   // ====== 内部实现 ======
 
+  /** 分身持续时间：初始 10s，每次缩减冷却 -0.9s，最低 3s */
+  private getCloneLifetimeFrames(): number {
+    const base = 10 * 60; // 10 秒
+    const reduction = this.cloneCooldownBoosts * 0.9 * 60;
+    return Math.max(3 * 60, Math.round(base - reduction));
+  }
+
   private spawnClones(): void {
-    const count = getCloneOrHomingCount(this.cloneSelectionCount);
+    const count = getCloneOrHomingCount(this.cloneSelectionCount) + this.cloneCountExtra;
+    const lifetime = this.getCloneLifetimeFrames();
     for (let i = 0; i < count; i++) {
       const clone = new Tank(
         this.player.x + (Math.random() - 0.5) * 40,
@@ -232,11 +260,12 @@ export class SpecialSkillManager {
         false
       );
       clone.isClone = true;
-      clone.hp = 999; // 不死亡（靠自爆或超时）
-      clone.maxHp = 999;
-      clone.attack = this.player.attack;
+      clone.hp = 1;
+      clone.maxHp = 1;
+      clone.attack = 1;
       clone.flash = 15;
       this.tanks.push(clone);
+      this.cloneLifetimes.set(clone, lifetime);
     }
     this.sound.playCloneSpawn();
   }
@@ -253,38 +282,6 @@ export class SpecialSkillManager {
     this.sound.playMinePlace();
   }
 
-  private fireHomingMissiles(): void {
-    const count = getCloneOrHomingCount(this.homingSelectionCount);
-    // 找最近的敌人
-    let nearest: { x: number; y: number; alive: boolean } | null = null;
-    let nearestDist = Infinity;
-    for (const t of this.tanks) {
-      if (!t.alive || t.isPlayer || (t as any).isClone) continue;
-      const dist = Math.hypot(t.cx - this.player.cx, t.cy - this.player.cy);
-      if (dist < nearestDist) {
-        nearestDist = dist;
-        nearest = { x: t.cx, y: t.cy, alive: true };
-      }
-    }
-
-    if (!nearest) return;
-
-    for (let i = 0; i < count; i++) {
-      const dirs = [Direction.UP, Direction.DOWN, Direction.LEFT, Direction.RIGHT];
-      const dir = dirs[Math.floor(Math.random() * dirs.length)];
-      const b = new Bullet(
-        this.player.cx + (Math.random() - 0.5) * 10,
-        this.player.cy + (Math.random() - 0.5) * 10,
-        dir,
-        'player',
-        this.player.attack,
-        null // 追踪弹不使用被动技能
-      );
-      b.homingTarget = nearest;
-      this.bullets.push(b);
-    }
-  }
-
   private triggerIceSlow(): void {
     const slowPct = getIceSlowPct(this.iceSlowBoostCount);
     const slowFactor = 1 - slowPct / 100; // e.g. 50% -> 0.5
@@ -298,7 +295,7 @@ export class SpecialSkillManager {
   }
 
   private findSafePosition(): { x: number; y: number } | null {
-    const enemies = this.tanks.filter(t => !t.alive || t.isPlayer || (t as any).isClone);
+    const enemies = this.tanks.filter(t => t.alive && !t.isPlayer && !(t as any).isClone);
     for (let attempt = 0; attempt < 30; attempt++) {
       const nx = Math.random() * (GAME_W - TANK_SIZE);
       const ny = Math.random() * (GAME_H - TANK_SIZE);

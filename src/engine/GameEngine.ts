@@ -3,8 +3,8 @@
 // ============================================================
 
 import type { GameState, KeysPressed, Difficulty as DifficultyType } from './types';
-import { Direction, Difficulty, SpecialSkillType } from './types';
-import type { SkillType, ThemeConfig, SpecialSkillType as SpecialSkillTypeType } from './types';
+import { Direction, Difficulty } from './types';
+import type { ThemeConfig } from './types';
 import {
   CELL, COLS, ROWS, TANK_SIZE,
   GAME_W, GAME_H,
@@ -12,18 +12,19 @@ import {
   getSpawnInterval, getMaxAliveEnemies,
   getKillExpProgress, getKillExpNeeded, getLevelFromKills,
   createDefaultSkills,
-  getEnemyHp, getEnemySpeedMultiplier, getEnemyDamage,
+  getEnemyHp, getEnemySpeedMultiplier,
   getRegenHeal,
   DIFFICULTY_CONFIGS,
   PLAYER_INITIAL_HP, PLAYER_INITIAL_ATTACK,
   LARGE_TANK_WARNING_DURATION,
   LARGE_TANK_RESPAWN_LEVEL_INTERVAL,
+  BASIC_POOL, WEAPON_POOL, SPECIAL_POOL, pickWeightedOptions,
 } from './constants';
 import { createMap } from './map';
 import { Tank } from './Tank';
 import { Bullet } from './Bullet';
 import { Explosion, MeleeEffect, ExplosiveEffect } from './Explosion';
-import { updateEnemyAI, trySpawnEnemy, checkMeleeAttack, updateCloneAI } from './enemyAI';
+import { updateEnemyAI, trySpawnEnemy, checkMeleeAttack, updateCloneAI, ENEMY_SPAWN_POSITIONS } from './enemyAI';
 import { SoundManager } from './SoundManager';
 import { LargeTank } from './LargeTank';
 import { SpecialSkillManager } from './SpecialSkillManager';
@@ -61,11 +62,16 @@ export class GameEngine {
   paused = false;
   gameOver = false;
   upgrading = false;
-  showUpgradeChoice = false;
-  showSpecialSkillChoice = false;
-  specialSkillChoices: SpecialSkillTypeType[] = [];
-  pendingIceSlowChoice = false;
+  showFlipCards = false;
+  flipData: import('./types').FlipCardData | null = null;
   gameTime = 0;
+
+  // 武器升级等级 & 已选记录
+  weaponLevels: Record<string, number> = {};
+  selectedKeys: string[] = [];
+  specialPickCount = 0;
+  reducedLevelUps = 0;
+  permanentKillReduction = 0; // 死神契约永久减免
 
   // 大型坦克
   largeTank: LargeTank | null = null;
@@ -75,12 +81,16 @@ export class GameEngine {
   largeTankWarningX = 0;
   largeTankWarningY = 0;
   lastPlayerLevelForRespawn = 0;
+  pendingLargeTankRespawn = false;
+  largeTankSpawnRetries = 0; // 出生被挡的重试计数
 
   // 特殊技能管理器
   skillManager: SpecialSkillManager;
 
   // 地雷
   mines: { x: number; y: number; size: number; alive: boolean; pulseTimer: number }[] = [];
+  // 战场残骸
+  wreckages: { x: number; y: number; timer: number }[] = [];
 
   frameCount = 0;
   lastTime = 0;
@@ -122,13 +132,14 @@ export class GameEngine {
   }
 
   init(): void {
-    this.map = createMap();
+    this.map = createMap(this.theme.id);
     this.tanks = [];
     this.bullets = [];
     this.explosions = [];
     this.meleeEffects = [];
     this.explosiveEffects = [];
     this.mines = [];
+    this.wreckages = [];
     this.score = 0;
     this.kills = 0;
     this.playerLevel = 0;
@@ -137,11 +148,14 @@ export class GameEngine {
     this.spawnTimer = 60;
     this.gameOver = false;
     this.upgrading = false;
-    this.showUpgradeChoice = false;
-    this.showSpecialSkillChoice = false;
-    this.specialSkillChoices = [];
-    this.pendingIceSlowChoice = false;
+    this.showFlipCards = false;
+    this.flipData = null;
     this.paused = false;
+    this.weaponLevels = {};
+    this.selectedKeys = [];
+    this.specialPickCount = 0;
+    this.reducedLevelUps = 0;
+    this.permanentKillReduction = 0;
     this.gameTime = 0;
     this.frameCount = 0;
     this.lastTime = 0;
@@ -153,6 +167,8 @@ export class GameEngine {
     this.largeTankWarningVisible = false;
     this.largeTankWarningTimer = 0;
     this.lastPlayerLevelForRespawn = 0;
+    this.pendingLargeTankRespawn = false;
+    this.largeTankSpawnRetries = 0;
 
     this.player = this.createPlayer();
     this.tanks.push(this.player);
@@ -163,7 +179,19 @@ export class GameEngine {
     this.mines = this.skillManager.mines;
 
     const cfg = DIFFICULTY_CONFIGS[this.difficulty];
-    for (let i = 0; i < cfg.initialEnemyCount; i++) {
+    // 初始敌人使用固定出生点（确保字母砖墙完整）
+    const fixedSpawns = [
+      { col: 2, row: 12 },   // 左中
+      { col: 29, row: 12 },  // 右中
+      { col: 8, row: 2 },    // 左上
+      { col: 23, row: 2 },   // 右上
+      { col: 16, row: 20 },  // 中下
+    ];
+    for (let i = 0; i < Math.min(cfg.initialEnemyCount, fixedSpawns.length); i++) {
+      this.spawnEnemyAt(fixedSpawns[i].col, fixedSpawns[i].row);
+    }
+    // 剩余用随机位置
+    for (let i = fixedSpawns.length; i < cfg.initialEnemyCount; i++) {
       this.spawnEnemy();
     }
 
@@ -213,17 +241,23 @@ export class GameEngine {
     for (const m of this.mines) {
       if (m.alive) m.pulseTimer++;
     }
+    // 残骸计时
+    for (const w of this.wreckages) w.timer--;
+    this.wreckages = this.wreckages.filter(w => w.timer > 0);
+
+    // 升级选择弹窗暂停（技能计时器也冻结）
+    if (this.showFlipCards || this.upgrading) return;
+    if (this.gameOver || this.paused) return;
 
     // 特殊技能管理器更新
     this.skillManager.update(this.frameCount);
     this.mines = this.skillManager.mines;
 
-    // 升级选择弹窗暂停
-    if (this.showUpgradeChoice || this.upgrading) return;
-    if (this.gameOver || this.paused) return;
-
     // 计时
     this.gameTime += 1 / 60;
+
+    // 同步武器等级到玩家坦克（双发检测用）
+    (this.player as any).weaponLevels = this.weaponLevels;
 
     // 输入
     this.handleInput();
@@ -233,57 +267,141 @@ export class GameEngine {
     const enemies = this.tanks.filter(t => !t.isPlayer && t.alive && !(t as any).isClone);
     const clones = this.tanks.filter(t => (t as any).isClone && t.alive);
     const isPlayerInvisible = this.skillManager.isPlayerInvisibleNow();
-    const difficultyDamage = getEnemyDamage(this.kills, this.difficulty);
+    const difficultyDamage = 1; // 近战伤害固定 1 点
 
+    // ====== 残骸系统 ======
     for (const enemy of enemies) {
+      const wc = (enemy as any)._wreckCount || 0;
+      if (!enemy.alive || (enemy as any)._wreckUpgrading || wc >= 3) continue;
+
+      // 找最近的残骸
+      let nearestW: typeof this.wreckages[0] | null = null;
+      let nearestDist = Infinity;
+      for (const w of this.wreckages) {
+        const d = Math.hypot(enemy.cx - w.x, enemy.cy - w.y);
+        if (d < nearestDist) { nearestDist = d; nearestW = w; }
+      }
+      if (!nearestW) continue;
+
+      const boosted = (enemy as any).boosted;
+      const detectRange = boosted ? 160 : 96;
+      const upgradeTime = boosted ? 30 : 60;
+
+      if (nearestDist < 28) {
+        // 触碰：开始升级
+        (enemy as any)._wreckUpgrading = true;
+        (enemy as any)._wreckTimer = upgradeTime;
+        (enemy as any)._wreckAttracted = false;
+      } else if (nearestDist < detectRange) {
+        // 吸引范围内：朝残骸移动，且本帧跳过 AI（防止覆盖）
+        (enemy as any)._wreckAttracted = true;
+        enemy.dir = (Math.abs(nearestW.x - enemy.cx) > Math.abs(nearestW.y - enemy.cy))
+          ? (nearestW.x > enemy.cx ? Direction.RIGHT : Direction.LEFT)
+          : (nearestW.y > enemy.cy ? Direction.DOWN : Direction.UP);
+        enemy.move(enemy.dir, this.map, this.tanks);
+      } else {
+        (enemy as any)._wreckAttracted = false;
+      }
+    }
+
+    // 残骸升级计时
+    for (const enemy of enemies) {
+      if ((enemy as any)._wreckUpgrading) {
+        (enemy as any)._wreckTimer--;
+        if ((enemy as any)._wreckTimer <= 0) {
+          (enemy as any)._wreckUpgrading = false;
+          (enemy as any)._wreckCount = ((enemy as any)._wreckCount || 0) + 1;
+          const pick = (['hp','speed','damage'] as const)[Math.floor(Math.random() * 3)];
+          if (pick === 'hp') { enemy.maxHp *= 2; enemy.hp = enemy.maxHp; }
+          else if (pick === 'speed') { (enemy as any).speedMult = ((enemy as any).speedMult || 1) * 2; }
+          else { enemy.attack *= 2; }
+          (enemy as any).boosted = true;
+          if ((enemy as any)._wreckCount >= 3) (enemy as any)._bloodRed = true;
+        }
+        continue;
+      }
+    }
+
+    // ====== 敌人 AI（被残骸吸引的跳过，避免覆盖移动） ======
+    for (const enemy of enemies) {
+      if ((enemy as any)._wreckUpgrading || (enemy as any)._wreckAttracted) continue;
       enemy.update();
       updateEnemyAI(enemy, this.map, this.tanks, this.player, isPlayerInvisible);
 
-      const meleeDmg = checkMeleeAttack(enemy, this.player, difficultyDamage);
-      if (meleeDmg > 0) {
-        this.meleeEffects.push(new MeleeEffect(enemy.cx, enemy.cy));
-        // 瞬移检查
-        let teleported = false;
-        teleported = this.skillManager.onPlayerDamage();
-        if (!teleported) {
-          this.sound.playPlayerHit();
-          const killed = this.player.takeDamage(meleeDmg);
-          if (killed) {
-            this.gameOver = true;
-            this.sound.playExplosion();
-            this.emitState();
-            return;
+      // 隐身时敌人不会发动近战攻击
+      if (!isPlayerInvisible) {
+        const meleeDmg = checkMeleeAttack(enemy, this.player, difficultyDamage);
+        if (meleeDmg > 0) {
+          this.meleeEffects.push(new MeleeEffect(enemy.cx, enemy.cy));
+          // 瞬移检查
+          let teleported = false;
+          teleported = this.skillManager.onPlayerDamage();
+          if (!teleported) {
+            this.sound.playPlayerHit();
+            const killed = this.player.takeDamage(meleeDmg);
+            if (killed) {
+              this.gameOver = true;
+              this.sound.playExplosion();
+              this.emitState();
+              return;
+            }
+          } else {
+            this.sound.playTeleport();
           }
-        } else {
-          this.sound.playTeleport();
+          this.emitState();
         }
-        this.emitState();
       }
     }
 
     // 分身 AI
     for (const clone of clones) {
       clone.update();
-      updateCloneAI(clone, this.map, this.tanks, this.player);
-      // 分身碰撞自爆
-      for (const enemy of enemies) {
-        if (!enemy.alive) continue;
-        const dx = clone.cx - enemy.cx;
-        const dy = clone.cy - enemy.cy;
-        if (Math.abs(dx) < TANK_SIZE && Math.abs(dy) < TANK_SIZE) {
-          const dmg = this.player.attack * 2;
-          const killed = enemy.takeDamage(dmg);
-          this.explosions.push(new Explosion(clone.cx, clone.cy, true));
-          this.sound.playExplosion();
-          clone.alive = false;
-          if (killed) {
-            this.kills++;
-            this.score++;
-            this.playerLevel = getLevelFromKills(this.kills, this.difficulty);
-            this.applyRegen();
-            this.checkUpgrade();
+      if ((clone as any).chasePlayer) {
+        // 大坦克分裂分身：朝玩家移动
+        const pdx = this.player.cx - clone.cx;
+        const pdy = this.player.cy - clone.cy;
+        clone.dir = Math.abs(pdx) > Math.abs(pdy)
+          ? (pdx > 0 ? Direction.RIGHT : Direction.LEFT)
+          : (pdy > 0 ? Direction.DOWN : Direction.UP);
+        clone.move(clone.dir, this.map, this.tanks);
+        // 碰撞自爆（炸玩家）
+        const cdx = clone.cx - this.player.cx;
+        const cdy = clone.cy - this.player.cy;
+        if (Math.abs(cdx) < TANK_SIZE && Math.abs(cdy) < TANK_SIZE) {
+          const isInvis = this.skillManager.isPlayerInvisibleNow();
+          if (!isInvis) {
+            const teleported = this.skillManager.onPlayerDamage();
+            if (!teleported) {
+              const killed = this.player.takeDamage(1);
+              this.explosions.push(new Explosion(clone.cx, clone.cy, true));
+              this.sound.playExplosion();
+              clone.alive = false;
+              if (killed) { this.gameOver = true; this.emitState(); return; }
+            }
+            this.emitState();
+          } else {
+            this.explosions.push(new Explosion(clone.cx, clone.cy, true));
+            clone.alive = false;
           }
-          break;
+        }
+      } else {
+        // 玩家分身：追踪敌人
+        updateCloneAI(clone, this.map, this.tanks, this.player);
+        for (const enemy of enemies) {
+          if (!enemy.alive) continue;
+          const dx = clone.cx - enemy.cx;
+          const dy = clone.cy - enemy.cy;
+          if (Math.abs(dx) < TANK_SIZE && Math.abs(dy) < TANK_SIZE) {
+            const dmg = clone.attack;
+            const killed = enemy.takeDamage(dmg);
+            this.explosions.push(new Explosion(clone.cx, clone.cy, true));
+            this.sound.playExplosion();
+            clone.alive = false;
+            if (killed) {
+              this.addKill(enemy.cx, enemy.cy);
+            }
+            break;
+          }
         }
       }
     }
@@ -306,9 +424,6 @@ export class GameEngine {
       // 预警阶段
       if (this.largeTankWarningVisible) {
         this.largeTankWarningTimer--;
-        if (this.largeTankWarningTimer % 60 === 0) {
-          this.sound.playLargeTankWarning();
-        }
         if (this.largeTankWarningTimer <= 0) {
           this.largeTankWarningVisible = false;
           this.spawnLargeTank();
@@ -323,7 +438,25 @@ export class GameEngine {
 
       // 大型坦克更新
       if (this.largeTank && this.largeTank.alive) {
-        this.largeTank.update(this.map, this.tanks, this.player, this.bullets);
+        this.largeTank.update(this.map, this.tanks, this.player);
+        // 激光碰撞检测
+        if (this.largeTank.checkLaserHit(this.player)) {
+          // 隐身或瞬移规避
+          const isInvis = this.skillManager.isPlayerInvisibleNow();
+          if (!isInvis) {
+            const teleported = this.skillManager.onPlayerDamage();
+            if (!teleported) {
+              const killed = this.player.takeDamage(1); // 激光 1 点伤害
+              if (killed) {
+                this.gameOver = true;
+                this.sound.playExplosion();
+                this.emitState();
+                return;
+              }
+            }
+            this.emitState();
+          }
+        }
       }
     }
 
@@ -341,11 +474,7 @@ export class GameEngine {
           this.explosions.push(new Explosion(m.x, m.y));
           this.sound.playExplosion();
           if (killed) {
-            this.kills++;
-            this.score = this.kills;
-            this.playerLevel = getLevelFromKills(this.kills, this.difficulty);
-            this.applyRegen();
-            this.checkUpgrade();
+            this.addKill(enemy.cx, enemy.cy);
           }
           break;
         }
@@ -364,24 +493,60 @@ export class GameEngine {
     return Object.values(special).some((s: any) => s.level > 0);
   }
 
-  /** 开始大型坦克预警 */
+  /** 开始大型坦克预警（纯视觉：屏幕红光闪烁） */
   private startLargeTankWarning(): void {
-    const spawnCol = Math.floor(COLS / 2);
-    const spawnRow = 2;
-    this.largeTankWarningX = spawnCol * CELL + (CELL - 56) / 2;
-    this.largeTankWarningY = spawnRow * CELL + (CELL - 56) / 2;
+    if (this.largeTankWarningVisible) return;
+    if (this.largeTank && this.largeTank.alive) return;
+
+    // 随机出生位置，clamp 到有效范围（大坦克 56px 需在 0..GAME-56 内）
+    const shuffled = [...ENEMY_SPAWN_POSITIONS].sort(() => Math.random() - 0.5);
+    const pos = shuffled[0];
+    const rawX = pos.col * CELL + (CELL - 56) / 2;
+    const rawY = pos.row * CELL + (CELL - 56) / 2;
+    this.largeTankWarningX = Math.max(0, Math.min(GAME_W - 56, rawX));
+    this.largeTankWarningY = Math.max(0, Math.min(GAME_H - 56, rawY));
     this.largeTankWarningTimer = LARGE_TANK_WARNING_DURATION;
     this.largeTankWarningVisible = true;
-    this.sound.playLargeTankWarning();
   }
 
-  /** 生成大型坦克 */
+  /** 生成大型坦克（使用预警时确定的随机位置） */
   private spawnLargeTank(): void {
-    const spawnCol = Math.floor(COLS / 2);
-    const spawnRow = 2;
-    const sx = spawnCol * CELL + (CELL - 56) / 2;
-    const sy = spawnRow * CELL + (CELL - 56) / 2;
-    this.largeTank = new LargeTank(sx, sy, this.difficulty, this.player.maxHp);
+    const sx = this.largeTankWarningX;
+    const sy = this.largeTankWarningY;
+
+    // 检查出生点是否被占用
+    const blocked = this.tanks.some(
+      t => t.alive && Math.abs(t.x - sx) < 80 && Math.abs(t.y - sy) < 80
+    );
+
+    if (blocked && this.largeTankSpawnRetries < 5) {
+      this.largeTankSpawnRetries++;
+      this.largeTankWarningTimer = 60; // 延后 1 秒
+      this.largeTankWarningVisible = true;
+      return;
+    }
+
+    // 超次或无障碍：强制生成
+    this.largeTank = new LargeTank(sx, sy, this.difficulty, this.player.maxHp, () => {
+      // 死亡分裂 3 个自爆分身，追踪玩家
+      for (let i = 0; i < 3; i++) {
+        const clone = new Tank(
+          this.largeTank!.cx + (Math.random() - 0.5) * 40,
+          this.largeTank!.cy + (Math.random() - 0.5) * 40,
+          Direction.DOWN, false
+        );
+        clone.isClone = true;
+        clone.hp = 1; clone.maxHp = 1; clone.attack = 1;
+        clone.flash = 15;
+        clone.aiTimer = 0; // 立即开始追击
+        this.tanks.push(clone);
+        // 标记为追踪玩家的分身
+        (clone as any).chasePlayer = true;
+      }
+      this.sound.playCloneSpawn();
+    });
+    this.largeTankSpawnTimer = DIFFICULTY_CONFIGS[this.difficulty].largeTankSpawnInterval * 60;
+    this.largeTankSpawnRetries = 0;
     this.sound.playLargeTankSpawn();
   }
 
@@ -419,6 +584,10 @@ export class GameEngine {
       if (row >= 0 && row < ROWS && col >= 0 && col < COLS) {
         const cell = this.map[row][col];
         if (cell === 1) {
+          // 反弹子弹可在砖墙上反弹
+          if (b.ricochetMax > 0 && b.ricochetCount < b.ricochetMax) {
+            b.reflect(); continue;
+          }
           this.map[row][col] = 0;
           this.handleBulletExplosion(b);
           b.alive = false;
@@ -450,13 +619,36 @@ export class GameEngine {
 
       if (!b.alive) continue;
 
+      // 子弹 vs 大型坦克
+      if (this.largeTank && this.largeTank.alive) {
+        const lt = this.largeTank;
+        if (
+          b.x < lt.x + lt.w && b.x + b.w > lt.x &&
+          b.y < lt.y + lt.h && b.y + b.h > lt.y
+        ) {
+          // 敌方子弹不伤害大型坦克
+          if (b.owner === 'enemy') {
+            // 敌方子弹命中玩家才算
+          } else {
+            this.handleBulletExplosion(b);
+            const killed = lt.takeDamage(b.damage);
+            if (killed) {
+              this.explosions.push(new Explosion(lt.cx, lt.cy, true));
+              this.sound.playEnemyDeath();
+            } else {
+              this.explosions.push(new Explosion(b.x + b.w / 2, b.y + b.h / 2));
+            }
+            b.alive = false;
+            continue;
+          }
+        }
+      }
+
       // 子弹 vs 坦克
       for (const t of this.tanks) {
         if (!t.alive) continue;
         if (b.owner === 'player' && t.isPlayer) continue;
         if (b.owner === 'enemy' && !t.isPlayer) continue;
-        // 追踪弹不伤害分身
-        if ((b as any).homingTarget && (t as any).isClone) continue;
         if (
           b.x < t.x + t.w && b.x + b.w > t.x &&
           b.y < t.y + t.h && b.y + b.h > t.y
@@ -469,12 +661,7 @@ export class GameEngine {
             this.explosions.push(new Explosion(t.cx, t.cy, true));
             this.sound.playEnemyDeath();
             if (!t.isPlayer) {
-              this.kills++;
-              this.score = this.kills;
-              this.playerLevel = getLevelFromKills(this.kills, this.difficulty);
-
-              this.applyRegen();
-              this.checkUpgrade();
+              this.addKill(t.cx, t.cy);
             } else {
               this.gameOver = true;
               this.sound.playExplosion();
@@ -487,6 +674,12 @@ export class GameEngine {
           if (b.owner === 'player' && !t.isPlayer && b.pierceMax > 0) {
             b.applyPierceDamage();
             if (!b.alive) break;
+            continue;
+          }
+
+          // 反弹：碰到敌人也可反弹
+          if (b.owner === 'player' && b.ricochetMax > 0 && b.ricochetCount < b.ricochetMax) {
+            b.reflect();
             continue;
           }
 
@@ -516,11 +709,7 @@ export class GameEngine {
           if (killed) {
             this.explosions.push(new Explosion(t.cx, t.cy, true));
             if (!t.isPlayer) {
-              this.kills++;
-              this.score = this.kills;
-              this.playerLevel = getLevelFromKills(this.kills, this.difficulty);
-              this.applyRegen();
-              this.checkUpgrade();
+              this.addKill(t.cx, t.cy);
             } else {
               this.gameOver = true;
             }
@@ -542,101 +731,142 @@ export class GameEngine {
   private checkUpgrade(): void {
     if (this.playerLevel > this.player.level) {
       this.player.level = this.playerLevel;
+      if (this.reducedLevelUps > 0) this.reducedLevelUps--;
       this.upgrading = true;
-      this.showUpgradeChoice = true;
+      this.showFlipCards = true;
       this.paused = true;
       this.sound.playLevelUp();
+
+      // 生成三个分类池的选项
+      // 死神契约生效期间不出现在池中
+      const specialPool = this.reducedLevelUps > 0
+        ? SPECIAL_POOL.filter(s => s.key !== 'killReduce')
+        : SPECIAL_POOL;
+
+      this.flipData = {
+        basic: pickWeightedOptions(BASIC_POOL, 2, this.selectedKeys.filter(k => ['hp','attack','speed'].includes(k)), this.weaponLevels),
+        weapon: pickWeightedOptions(WEAPON_POOL, 2, this.selectedKeys, this.weaponLevels),
+        special: pickWeightedOptions(specialPool, 2, this.selectedKeys, this.weaponLevels),
+      };
       this.emitState();
 
       // 大型坦克追击
       if (this.largeTank && this.largeTank.alive && this.largeTank.pursuitTimer !== undefined) {
-        this.largeTank.pursuitTimer = 300; // 5 秒追击
+        this.largeTank.pursuitTimer = 300;
       }
 
-      // 每 5 级复活大型坦克
+      // 每 5 级标记大型坦克复活
       if (this.playerLevel > 0 && this.playerLevel % LARGE_TANK_RESPAWN_LEVEL_INTERVAL === 0) {
         if (this.playerLevel !== this.lastPlayerLevelForRespawn && this.playerHasAnySpecialSkill()) {
           this.lastPlayerLevelForRespawn = this.playerLevel;
-          if (!this.largeTank || !this.largeTank.alive) {
-            this.startLargeTankWarning();
+          if ((!this.largeTank || !this.largeTank.alive) && !this.largeTankWarningVisible) {
+            this.pendingLargeTankRespawn = true;
           }
         }
       }
     }
   }
 
-  /** 玩家已选择升级（HP/ATK） */
-  applyUpgrade(type: 'hp' | 'attack', _skillType?: SkillType): void {
-    if (type === 'hp') {
-      this.hpChoiceCount++;
-      const bonus = 2 + Math.floor(this.hpChoiceCount * 0.5);
-      this.player.maxHp += bonus;
-      this.player.hp = this.player.maxHp;
-    } else if (type === 'attack') {
-      this.player.attack += 1;
+  /** 应用翻转卡片选择 */
+  applyFlipChoice(category: string, key: string): void {
+    // 解析子选择复合 key（如 iceSlow:cooldown）
+    const colonIdx = key.indexOf(':');
+    const baseKey = colonIdx > 0 ? key.slice(0, colonIdx) : key;
+    const subChoice = colonIdx > 0 ? key.slice(colonIdx + 1) : null;
+
+    this.selectedKeys.push(baseKey);
+
+    switch (category) {
+      case 'basic':
+        if (baseKey === 'hp') { this.hpChoiceCount++; const bonus = 2 + Math.floor(this.hpChoiceCount * 0.5); this.player.maxHp += bonus; this.player.hp = this.player.maxHp; }
+        else if (baseKey === 'attack') { this.player.attack += 1; }
+        else if (baseKey === 'speed') { if (this.player.skills) this.player.skills.speed.level++; }
+        break;
+
+      case 'weapon':
+        this.weaponLevels[baseKey] = (this.weaponLevels[baseKey] || 0) + 1;
+        if (baseKey === 'mine') this.skillManager.onSkillChosen('mine' as any);
+        else if (baseKey === 'explosive') this.skillManager.onSkillChosen('explosive' as any);
+        break;
+
+      case 'special':
+        this.specialPickCount++;
+        if (this.player.skills) {
+          const sk = this.player.skills.special[baseKey as keyof typeof this.player.skills.special];
+          if (sk) sk.level++;
+        }
+
+        // 子选择：冰封 → cooldown/slow，分身 → cooldown/count
+        if (subChoice) {
+          if (baseKey === 'iceSlow') {
+            if (subChoice === 'cooldown') this.skillManager.onIceSlowCooldownBoost();
+            else this.skillManager.onIceSlowSlowBoost();
+          } else if (baseKey === 'clone') {
+            if (subChoice === 'cooldown') this.skillManager.onCloneCooldownBoost();
+            else this.skillManager.onCloneCountBoost();
+          }
+        } else if (baseKey === 'regen') {
+          if (this.player.skills) this.player.skills.regen.level++;
+        } else if (baseKey === 'killReduce') {
+          this.permanentKillReduction++;
+          this.reducedLevelUps += 3;
+        } else {
+          this.skillManager.onSkillChosen(baseKey as any);
+        }
+        this.sound.playSpecialSkillActivate();
+        if (this.specialPickCount % 2 === 0) this.boostAllEnemies();
+        break;
     }
 
     this.upgrading = false;
-    this.showUpgradeChoice = false;
+    this.showFlipCards = false;
+    this.flipData = null;
     this.paused = false;
+    this.resolveDeferredRespawn();
     this.emitState();
   }
 
-  /** 选择特殊技能（触发二阶段） */
-  selectSpecialSkillChoice(): void {
-    if (!this.player.skills) return;
-    const allTypes = Object.values(SpecialSkillType) as SpecialSkillTypeType[];
-    // 随机抽 3 个（排除已达上限的：分身和追踪弹上限 5，其他无限）
-    const available = allTypes.filter(t => {
-      const s = this.player.skills!.special[t];
-      if (t === SpecialSkillType.CLONE || t === SpecialSkillType.HOMING) {
-        return s.level < 5;
+  /** 有效击杀数（含永久减免虚拟击杀） */
+  private get effectiveKills(): number {
+    return this.kills + this.permanentKillReduction * this.player.level;
+  }
+
+  /** 统一击杀计数 */
+  private addKill(wx: number, wy: number): void {
+    this.addWreckage(wx, wy);
+    this.kills += 1 + (this.reducedLevelUps > 0 ? 1 : 0);
+    this.score = this.kills;
+    this.playerLevel = getLevelFromKills(this.effectiveKills, this.difficulty);
+    this.applyRegen();
+    this.checkUpgrade();
+  }
+
+  /** 生成敌人死亡残骸 */
+  private addWreckage(x: number, y: number): void {
+    this.wreckages.push({ x, y, timer: 300 });
+  }
+
+  /** 全场存活敌人各随机翻倍一项属性 + 变黑 */
+  private boostAllEnemies(): void {
+    const stats = ['hp', 'speed', 'damage'] as const;
+    for (const t of this.tanks) {
+      if (!t.alive || t.isPlayer || (t as any).isClone) continue;
+      const pick = stats[Math.floor(Math.random() * stats.length)];
+      if (pick === 'hp') { t.maxHp *= 2; t.hp = t.maxHp; }
+      else if (pick === 'speed') { (t as any).speedMult = ((t as any).speedMult || 1) * 2; }
+      else { t.attack *= 2; }
+      (t as any).boosted = true;
+    }
+  }
+
+  /** 升级结算后触发暂缓的大型坦克复活 */
+  private resolveDeferredRespawn(): void {
+    if (this.pendingLargeTankRespawn) {
+      this.pendingLargeTankRespawn = false;
+      if ((!this.largeTank || !this.largeTank.alive) && !this.largeTankWarningVisible) {
+        this.startLargeTankWarning();
       }
-      return true;
-    });
-    const shuffled = [...available].sort(() => Math.random() - 0.5);
-    this.specialSkillChoices = shuffled.slice(0, 3);
-    this.showSpecialSkillChoice = true;
-    this.showUpgradeChoice = false;
-    this.emitState();
-  }
-
-  /** 应用特殊技能选择 */
-  applySpecialSkill(type: SpecialSkillTypeType): void {
-    if (!this.player.skills) return;
-    const skill = this.player.skills.special[type];
-    if (skill) {
-      skill.level += 1;
     }
-    // 通知 skillManager
-    this.skillManager.onSkillChosen(type);
-    this.sound.playSpecialSkillActivate();
-
-    // 冰封子选择
-    if (type === SpecialSkillType.ICE_SLOW && skill && skill.level > 1) {
-      this.pendingIceSlowChoice = true;
-      this.showSpecialSkillChoice = false;
-      this.emitState();
-      return;
-    }
-
-    this.showSpecialSkillChoice = false;
-    this.upgrading = false;
-    this.paused = false;
-    this.emitState();
-  }
-
-  /** 冰封子选择 */
-  applyIceSlowChoice(choice: 'cooldown' | 'slow'): void {
-    if (choice === 'cooldown') {
-      this.skillManager.onIceSlowCooldownBoost();
-    } else {
-      this.skillManager.onIceSlowSlowBoost();
-    }
-    this.pendingIceSlowChoice = false;
-    this.upgrading = false;
-    this.paused = false;
-    this.emitState();
   }
 
   /** 切换音效 */
@@ -646,17 +876,44 @@ export class GameEngine {
   }
 
   private spawnEnemy(): void {
+    const hp = this.getScaledEnemyHp();
     const enemy = trySpawnEnemy(
       this.map, this.tanks, this.kills,
-      (k: number) => getEnemyHp(k, this.difficulty),
+      () => hp,
       getEnemySpeedMultiplier,
-      (k: number) => getEnemyDamage(k, this.difficulty),
+      (_k: number) => 1,
     );
 
     if (enemy) {
       this.tanks.push(enemy);
       this.enemiesSpawned++;
     }
+  }
+
+  /** 在指定位置生成敌人 */
+  private spawnEnemyAt(col: number, row: number): void {
+    const sx = col * CELL + (CELL - TANK_SIZE) / 2;
+    const sy = row * CELL + (CELL - TANK_SIZE) / 2;
+
+    const blocked = this.tanks.some(
+      t => t.alive && Math.abs(t.x - sx) < TANK_SIZE && Math.abs(t.y - sy) < TANK_SIZE
+    );
+    if (blocked) { this.spawnEnemy(); return; }
+
+    const hp = this.getScaledEnemyHp();
+    const enemy = new Tank(sx, sy, 3 /* DOWN */, false);
+    enemy.flash = 30;
+    enemy.maxHp = hp;
+    enemy.hp = hp;
+    this.tanks.push(enemy);
+    this.enemiesSpawned++;
+  }
+
+  /** 每 2.5 分钟翻倍的敌人血量 */
+  private getScaledEnemyHp(): number {
+    const baseHp = getEnemyHp(this.kills, this.difficulty);
+    const intervals = Math.floor(this.gameTime / 150); // 每 150 秒
+    return baseHp * Math.pow(2, intervals);
   }
 
   private emitState(): void {
@@ -668,23 +925,23 @@ export class GameEngine {
       maxHp: this.player.maxHp,
       attack: this.player.attack,
       level: this.player.level,
-      expProgress: getKillExpProgress(this.kills, this.player.level, this.difficulty),
+      expProgress: getKillExpProgress(this.effectiveKills, this.player.level, this.difficulty),
       expNeeded: getKillExpNeeded(this.player.level, this.difficulty),
       kills: this.kills,
       timeSurvived: Math.floor(this.gameTime),
       gameOver: this.gameOver,
       paused: this.paused,
       upgrading: this.upgrading,
-      showUpgradeChoice: this.showUpgradeChoice,
+      showFlipCards: this.showFlipCards,
+      flipData: this.flipData,
       themeId: this.theme.id,
       difficulty: this.difficulty,
       skills: this.player.skills || createDefaultSkills(),
       specialSkills: this.player.skills?.special || createDefaultSkills().special,
-      showSpecialSkillChoice: this.showSpecialSkillChoice,
-      specialSkillChoices: this.specialSkillChoices,
-      pendingIceSlowChoice: this.pendingIceSlowChoice,
       hasLargeTankWarning: this.largeTankWarningVisible,
       soundMuted: this.sound.isMuted,
+      weaponLevels: { ...this.weaponLevels },
+      specialPickCount: this.specialPickCount,
     });
   }
 
@@ -744,13 +1001,23 @@ export class GameEngine {
       ctx.stroke();
     }
 
+    // 残骸
+    for (const w of this.wreckages) {
+      const alpha = w.timer / 300;
+      ctx.fillStyle = `rgba(80,80,80,${alpha * 0.6})`;
+      ctx.fillRect(w.x - 8, w.y - 8, 16, 16);
+      ctx.strokeStyle = `rgba(150,150,150,${alpha * 0.4})`;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(w.x - 8, w.y - 8, 16, 16);
+    }
+
     // 特效
     for (const e of this.explosions) e.draw(ctx);
     for (const e of this.meleeEffects) e.draw(ctx);
     for (const e of this.explosiveEffects) e.draw(ctx);
 
     // 暂停
-    if (this.paused && !this.gameOver && !this.showUpgradeChoice) {
+    if (this.paused && !this.gameOver && !this.showFlipCards) {
       ctx.fillStyle = 'rgba(0,0,0,0.5)';
       ctx.fillRect(0, 0, GAME_W, GAME_H);
       ctx.fillStyle = '#fff';
@@ -766,34 +1033,10 @@ export class GameEngine {
 
   private drawLargeTankWarning(ctx: CanvasRenderingContext2D): void {
     const progress = 1 - this.largeTankWarningTimer / LARGE_TANK_WARNING_DURATION;
-    const pulseSize = 20 + 40 * Math.sin(progress * Math.PI * 6);
-    const alpha = 0.3 + 0.3 * Math.sin(progress * Math.PI * 6);
-
+    // 屏幕边缘红光闪烁，越接近生成越明显
+    const alpha = (0.04 + 0.06 * Math.sin(progress * Math.PI * 8)) * (0.3 + progress * 0.7);
     ctx.fillStyle = `rgba(255,0,0,${alpha})`;
-    ctx.beginPath();
-    ctx.arc(
-      this.largeTankWarningX + 28,
-      this.largeTankWarningY + 28,
-      pulseSize,
-      0, Math.PI * 2
-    );
-    ctx.fill();
-
-    ctx.strokeStyle = `rgba(255,50,0,${alpha + 0.2})`;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // 中心十字标记
-    const cx = this.largeTankWarningX + 28;
-    const cy = this.largeTankWarningY + 28;
-    ctx.strokeStyle = `rgba(255,0,0,${alpha + 0.3})`;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(cx - 10, cy);
-    ctx.lineTo(cx + 10, cy);
-    ctx.moveTo(cx, cy - 10);
-    ctx.lineTo(cx, cy + 10);
-    ctx.stroke();
+    ctx.fillRect(0, 0, GAME_W, GAME_H);
   }
 
   private drawMap(ctx: CanvasRenderingContext2D): void {
@@ -849,7 +1092,7 @@ export class GameEngine {
 
   // ====== 外部控制 ======
   togglePause(): void {
-    if (this.gameOver || this.showUpgradeChoice) return;
+    if (this.gameOver || this.showFlipCards) return;
     this.paused = !this.paused;
     this.emitState();
   }
